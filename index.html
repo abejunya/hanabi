@@ -208,28 +208,56 @@ function tailSpawn(i){const j=i*3,t=TT[i],s=SZ[i];
  else if(t===4)sp(P[j],P[j+1],P[j+2],V[j]*.03,V[j+1]*.03,V[j+2]*.03,1.2,.6,.2,1.0+rnd()*.9,2.5,3,s*.55,8,0,0);}
 
 // ===== 音 =====
-let AC=null,master=null,rev=null,recDest=null,noiseBuf=null,sound=true;
+// 電子音（サイン波の音程スイープ）を使わず、実際の爆音に近い波形を数値で合成する
+let AC=null,master=null,revIn=null,recDest=null,noiseBuf=null,sound=true,shaper=null;const BOOM={},LAUNCH=[];
+function satCurve(k){const n=2048,c=new Float32Array(n),t=Math.tanh(k);for(let i=0;i<n;i++){const x=i/(n-1)*2-1;c[i]=Math.tanh(k*x)/t;}return c;}
+// 爆音の波形：衝撃波(N波)＋低い地鳴り(ブラウンノイズ)＋ビルや地形からの反響
+function makeBoom(cal){const sr=AC.sampleRate,sc=cal===10?1.45:cal===5?1:.7,dur=2.5+3*sc,n=Math.floor(sr*dur),b=AC.createBuffer(2,n,sr);
+ const Tn=(cal===10?.05:cal===5?.036:.024),ech=[[.32,.42],[.74,.3],[1.3,.22],[2.1,.12]];
+ for(let ch=0;ch<2;ch++){const dry=new Float32Array(n);let br=0,lp=0;
+  for(let i=0;i<n;i++){const t=i/sr;br=(br+(rnd()*2-1)*.06)*.9992;lp+=(br-lp)*.08;
+   const env=(1-Math.exp(-t/.006))*(Math.exp(-t/(.28*sc))*.9+Math.exp(-t/(1.5*sc))*.38);
+   let v=lp*env*2.2;
+   if(t<Tn){const x=t/Tn;v+=(1-2*x)*Math.sin(Math.PI*Math.min(1,x*8))*1.0;}
+   else if(t<Tn*1.6)v+=-.6*Math.exp(-(t-Tn)/(Tn*.25));
+   dry[i]=v;}
+  const d=b.getChannelData(ch);d.set(dry);
+  for(const [dl,g] of ech){const off=Math.floor((dl+ch*.023+rnd()*.03)*sr);let e=0;for(let i=off;i<n;i++){e+=(dry[i-off]-e)*.05;d[i]+=e*g*2.2;}}
+  let pk=0;for(let i=0;i<n;i++)pk=Math.max(pk,Math.abs(d[i]));for(let i=0;i<n;i++)d[i]*=.95/pk;}
+ return b;}
+function makeLaunch(){const sr=AC.sampleRate,n=Math.floor(sr*.9),b=AC.createBuffer(1,n,sr),d=b.getChannelData(0);let br=0,lp=0,pk=0;
+ for(let i=0;i<n;i++){const t=i/sr;br=(br+(rnd()*2-1)*.06)*.999;lp+=(br-lp)*.1;let v=lp*(1-Math.exp(-t/.003))*Math.exp(-t/.12)*2.5;if(t<.018)v+=(1-2*t/.018)*.9;d[i]=v;pk=Math.max(pk,Math.abs(v));}
+ for(let i=0;i<n;i++)d[i]*=.9/pk;return b;}
 function initAudio(){if(AC)return;try{AC=new (window.AudioContext||window.webkitAudioContext)();
- const comp=AC.createDynamicsCompressor();comp.connect(AC.destination);
- master=AC.createGain();master.gain.value=.9;master.connect(comp);
- rev=AC.createConvolver();const n=AC.sampleRate*3.5,ib=AC.createBuffer(2,n,AC.sampleRate);for(let c=0;c<2;c++){const d=ib.getChannelData(c);for(let i=0;i<n;i++)d[i]=(rnd()*2-1)*Math.pow(1-i/n,2.6);}rev.buffer=ib;
- const wet=AC.createGain();wet.gain.value=.5;rev.connect(wet).connect(comp);
- try{recDest=AC.createMediaStreamDestination();comp.connect(recDest);}catch(e){}
- const m=AC.sampleRate*2;noiseBuf=AC.createBuffer(1,m,AC.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<m;i++)d[i]=rnd()*2-1;}catch(e){AC=null;}}
-function out(node){node.connect(master);node.connect(rev);}
+ const comp=AC.createDynamicsCompressor();comp.threshold.value=-20;comp.knee.value=12;comp.ratio.value=5;comp.attack.value=.002;comp.release.value=.4;
+ const mk=AC.createGain();mk.gain.value=1.6;comp.connect(mk);mk.connect(AC.destination);
+ master=AC.createGain();master.gain.value=1;master.connect(comp);
+ // 暗く長い残響
+ const rev=AC.createConvolver(),rn=AC.sampleRate*4.5,ib=AC.createBuffer(2,rn,AC.sampleRate);
+ for(let c=0;c<2;c++){const d=ib.getChannelData(c);let lp=0;for(let i=0;i<rn;i++){lp+=((rnd()*2-1)-lp)*.06;d[i]=lp*Math.pow(1-i/rn,3)*3;}}rev.buffer=ib;
+ revIn=AC.createBiquadFilter();revIn.type='lowpass';revIn.frequency.value=900;revIn.connect(rev);
+ const wet=AC.createGain();wet.gain.value=.45;rev.connect(wet).connect(comp);
+ try{recDest=AC.createMediaStreamDestination();mk.connect(recDest);}catch(e){}
+ const m=AC.sampleRate*2;noiseBuf=AC.createBuffer(1,m,AC.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<m;i++)d[i]=rnd()*2-1;
+ BOOM[3]=makeBoom(3);BOOM[5]=makeBoom(5);BOOM[10]=makeBoom(10);LAUNCH.push(makeLaunch(),makeLaunch());}catch(e){AC=null;}}
+function out(node){node.connect(master);node.connect(revIn);}
+// 低音の倍音を足してスマホのスピーカーでも「ズン」と聞こえるようにする
+function heavy(t,buf,dist,gain,rate){const s=AC.createBufferSource();s.buffer=buf;s.playbackRate.value=rate;
+ const lp=AC.createBiquadFilter();lp.type='lowpass';lp.frequency.value=Math.max(500,Math.min(2600,2600*380/dist));lp.Q.value=.5;
+ const sub=AC.createBiquadFilter();sub.type='lowshelf';sub.frequency.value=120;sub.gain.value=9;
+ const mid=AC.createBiquadFilter();mid.type='peaking';mid.frequency.value=180;mid.Q.value=.9;mid.gain.value=4;
+ const pre=AC.createGain();pre.gain.value=1.6;const sh=AC.createWaveShaper();sh.curve=satCurve(2.2);sh.oversample='2x';
+ const g=AC.createGain();g.gain.value=gain;
+ s.connect(lp).connect(sub).connect(mid).connect(pre).connect(sh).connect(g);out(g);s.start(t);}
 function noise(t,dur,type,freq,Q,gain,att,dec){const s=AC.createBufferSource();s.buffer=noiseBuf;const f=AC.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=Q;const g=AC.createGain();
  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(gain,t+att);g.gain.exponentialRampToValueAtTime(.0008,t+att+dec);s.connect(f).connect(g);out(g);s.start(t,rnd()*.5);s.stop(t+att+dec+.05);}
-function thump(t,f0,f1,dur,gain){const o=AC.createOscillator(),g=AC.createGain();o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(f1,t+dur);g.gain.setValueAtTime(gain,t);g.gain.exponentialRampToValueAtTime(.0008,t+dur);o.connect(g);out(g);o.start(t);o.stop(t+dur+.05);}
-function boom(dist,cal,crk){if(!sound||!AC)return;try{const t=AC.currentTime+dist/340,v=Math.min(1.2,450/dist)*(cal===10?1.3:cal===5?1:.7);
- noise(t,.1,'bandpass',1600,.6,.5*v,.002,.12);
- noise(t,2.4,'lowpass',150,.7,1.5*v,.006,2.3);
- thump(t,70,32,.7,.9*v);
- if(crk)crackle(dist,.9,2.2,45,v*.8);}catch(e){}}
+function boom(dist,cal,crk){if(!sound||!AC)return;try{const t=AC.currentTime+dist/340,v=Math.min(1.1,480/dist)*(cal===10?1:cal===5?.8:.55);
+ heavy(t,BOOM[cal],dist,v,.9+rnd()*.15);
+ if(crk)crackle(dist,.9,2.4,50,v*.7);}catch(e){}}
 function crackle(dist,start,spread,count,v){if(!sound||!AC)return;try{const t0=AC.currentTime+dist/340+start;
- for(let i=0;i<count;i++){const t=t0+rnd()*spread;noise(t,.04,'highpass',2600+rnd()*2000,.5,(.15+rnd()*.25)*(v||1),.001,.035);}}catch(e){}}
-function launchSnd(dist,cal){if(!sound||!AC)return;try{const t=AC.currentTime+dist/340,v=Math.min(1,450/dist)*(cal===10?1.2:.8);
- thump(t,110,45,.3,.6*v);noise(t,.3,'lowpass',500,.7,.4*v,.003,.3);
- if(rnd()<.35){const o=AC.createOscillator(),g=AC.createGain();o.frequency.setValueAtTime(1800,t+.1);o.frequency.exponentialRampToValueAtTime(900,t+2.2);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.035*v,t+.25);g.gain.linearRampToValueAtTime(0,t+2.2);o.connect(g);out(g);o.start(t);o.stop(t+2.3);}}catch(e){}}
+ for(let i=0;i<count;i++){const t=t0+rnd()*spread;noise(t,.04,'bandpass',2200+rnd()*2200,.8,(.12+rnd()*.22)*(v||1),.001,.03);}}catch(e){}}
+function launchSnd(dist,cal){if(!sound||!AC)return;try{const t=AC.currentTime+dist/340,v=Math.min(1,480/dist)*(cal===10?.6:cal===5?.42:.3);
+ heavy(t,pick(LAUNCH),dist,v,cal===10?.8:cal===5?.95:1.1);}catch(e){}}
 function shutterSnd(){if(!AC)return;try{const t=AC.currentTime;const s=AC.createBufferSource();s.buffer=noiseBuf;const g=AC.createGain();g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.06);s.connect(g).connect(AC.destination);s.start(t);s.stop(t+.08);}catch(e){}}
 
 // ===== 打ち上げ =====
