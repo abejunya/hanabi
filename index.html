@@ -8,7 +8,7 @@
 <style>
 html,body{height:100%;margin:0;background:#02030a;color:#f4f1ea;overflow:hidden;font-family:'Zen Maru Gothic',system-ui,sans-serif;-webkit-user-select:none;user-select:none}
 *{box-sizing:border-box}
-#v{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.6) saturate(.85)}
+#v{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.8)}
 #night{position:fixed;inset:0;background:linear-gradient(#02030a,#0b0d24 60%,#1a1840)}
 #c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 12px) max(16px,env(safe-area-inset-right,0px)) 0 max(16px,env(safe-area-inset-left,0px));pointer-events:none;display:flex;justify-content:space-between;gap:12px;align-items:flex-start;text-shadow:0 1px 8px #000}
@@ -27,7 +27,7 @@ button[aria-pressed=true]{background:#ffb347;color:#1a0f00;border-color:#ffb347}
 #start h2{font-size:34px;margin:0 0 10px}
 #start p{margin:0 0 22px;font-size:15px;opacity:.85;line-height:1.6}
 #go{font-size:18px;min-height:56px;padding:0 36px;background:#e8384f;border-color:#e8384f;font-weight:700}
-#msg{position:fixed;left:16px;right:16px;top:calc(env(safe-area-inset-top,0px) + 80px);text-align:center;font-size:13px;text-shadow:0 1px 6px #000;pointer-events:none}
+#msg{position:fixed;left:16px;right:16px;z-index:3;line-height:1.6;font-size:15px!important;top:calc(env(safe-area-inset-top,0px) + 80px);text-align:center;font-size:13px;text-shadow:0 1px 6px #000;pointer-events:none}
 </style>
 </head>
 <body>
@@ -54,12 +54,13 @@ button[aria-pressed=true]{background:#ffb347;color:#1a0f00;border-color:#ffb347}
     <button id="auto" aria-pressed="true">自動</button>
     <button id="snd" aria-pressed="true">音あり</button>
     <button id="reset">正面リセット</button>
+    <button id="cam" hidden>カメラ再接続</button>
   </div>
 </div>
 <div id="start">
   <div>
     <h2>AR花火大会</h2>
-    <p>カメラの映像に花火を重ねます。<br>スマホを傾けると見る方向が変わります。<br>カメラ・モーションの許可を求められたら「許可」を。</p>
+    <p id="warn"></p><p>カメラの映像に花火を重ねます。<br>スマホを傾けると見る方向が変わります。<br>カメラ・モーションの許可を求められたら「許可」を。</p>
     <button id="go">はじめる</button>
   </div>
 </div>
@@ -175,19 +176,39 @@ cv.addEventListener('pointerup',e=>{if(down&&moved<10){const r=cv.getBoundingCli
   const yw=Math.atan2(-v.x,-v.z),el=Math.asin(v.y),d=200;launch(yw,Math.max(50,Math.min(200,d*Math.tan(Math.max(.05,el)))),null,d);}down=null;});
 
 // 開始
-async function start(){
- initAudio();if(AC&&AC.state==='suspended')AC.resume();
- try{if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){const p=await DeviceOrientationEvent.requestPermission();if(p!=='granted')msg.textContent='傾きセンサーが許可されませんでした。ドラッグで見回せます。';}}catch(e){}
- addEventListener('deviceorientation',onOri);
- try{const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
-  video.srcObject=st;video.hidden=false;await video.play();document.getElementById('night').hidden=true;}
- catch(e){msg.textContent='カメラが使えないため夜空の背景で表示しています（https で開いているか確認）。';}
- document.getElementById('start').hidden=true;
- setTimeout(()=>{if(!useGyro)document.getElementById('hint').textContent='ドラッグで見回す・タップで打ち上げ';},1500);
- setTimeout(()=>{msg.textContent='';},6000);
- running=true;
+const inApp=/Line\/|Instagram|FBAN|FBAV|Twitter|KAKAOTALK|GSA\//i.test(navigator.userAgent);
+function camError(e){
+ const n=e&&e.name||'';
+ if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return inApp?'アプリ内ブラウザではカメラが使えません。右上メニューから Safari / Chrome で開いてください。':'このブラウザはカメラに対応していません。Safari / Chrome で開いてください。';
+ if(n==='NotAllowedError'||n==='SecurityError')return 'カメラが許可されていません。設定 → Safari（またはChrome）→ カメラ を「許可」にして再読み込みしてください。';
+ if(n==='NotReadableError'||n==='AbortError')return '他のアプリがカメラを使用中です。閉じてから「カメラ再接続」を押してください。';
+ if(n==='NotFoundError'||n==='OverconstrainedError')return 'カメラが見つかりませんでした。「カメラ再接続」を押してください。';
+ return 'カメラを開始できませんでした（'+(n||'不明')+'）。';
 }
+async function openCam(){
+ const md=navigator.mediaDevices;if(!md||!md.getUserMedia)throw {name:''};
+ let st;
+ try{st=await md.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});}
+ catch(e){if(e&&(e.name==='OverconstrainedError'||e.name==='NotFoundError'))st=await md.getUserMedia({video:true,audio:false});else throw e;}
+ video.srcObject=st;video.muted=true;video.setAttribute('playsinline','');video.hidden=false;
+ try{await video.play();}catch(e){}
+ document.getElementById('night').hidden=true;msg.textContent='';
+}
+const camBtn=document.getElementById('cam');
+async function startCam(){try{await openCam();camBtn.hidden=true;}catch(e){msg.textContent=camError(e);camBtn.hidden=false;}}
+async function start(){
+ const camP=startCam(); // タップ直後にカメラを要求
+ initAudio();if(AC&&AC.state==='suspended')AC.resume();
+ try{if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){const p=await DeviceOrientationEvent.requestPermission();if(p!=='granted')document.getElementById('hint').textContent='傾きが許可されなかったのでドラッグで見回せます';}}catch(e){}
+ addEventListener('deviceorientation',onOri);
+ document.getElementById('start').hidden=true;
+ running=true;
+ await camP;
+ setTimeout(()=>{if(!useGyro)document.getElementById('hint').textContent='ドラッグで見回す・タップで打ち上げ';},1500);
+}
+camBtn.addEventListener('click',startCam);
 document.getElementById('go').addEventListener('click',start);
+if(inApp)document.getElementById('warn').textContent='アプリ内ブラウザではカメラが映らないことがあります。Safari / Chrome で開いてください。';
 
 // ボタン
 document.getElementById('kinds').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;sel=b.dataset.k;
